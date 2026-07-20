@@ -13,6 +13,7 @@
  * License: MIT
  */
 
+#include "Arduino.h"
 #include "BromptonController.h"
 #include "mbedtls/aes.h"
 
@@ -121,6 +122,7 @@ bool BromptonController::connect(int scanMs, int connectTimeoutMs,
     attempts++;
 
     // Scan for the bike
+    Serial.println("Scanning for Brompton...");
     NimBLEScan* pScan = NimBLEDevice::getScan();
     pScan->setActiveScan(true);
     pScan->start(scanMs);
@@ -136,6 +138,7 @@ bool BromptonController::connect(int scanMs, int connectTimeoutMs,
           adv->getName().find("Brompton") != std::string::npos) {
         addr = adv->getAddress();
         found = true;
+        Serial.printf("Found bike: %s\n", addr.toString().c_str());
         break;
       }
     }
