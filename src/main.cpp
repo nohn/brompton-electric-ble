@@ -65,6 +65,8 @@ bool connectMQTT() {
   // connect() with LWT: if ESP32 crashes, HA shows "offline" automatically
   while (!mqtt.connect("brompton-monitor", MQTT_USER, MQTT_PASSWORD,
                        MQTT_TOPIC_STATUS, 1, true, "offline") && attempts < 5) {
+    Serial.printf("MQTT connection failed (attempt %d/5), state=%d\n",
+                  attempts + 1, mqtt.state());
     delay(1000);
     attempts++;
   }
@@ -72,6 +74,8 @@ bool connectMQTT() {
     Serial.println("MQTT connected");
     return true;
   }
+  Serial.printf("MQTT connection failed after %d attempts, state=%d\n",
+                attempts, mqtt.state());
   return false;
 }
 
@@ -79,6 +83,7 @@ void publishFloat(const char* topic, float value, int decimals) {
   if (!mqtt.connected()) return;
   char buf[20];
   dtostrf(value, 1, decimals, buf);
+  Serial.printf("MQTT: %s = %s\n", topic, buf);
   mqtt.publish(topic, buf, true);
 }
 
@@ -86,11 +91,13 @@ void publishInt(const char* topic, int32_t value) {
   if (!mqtt.connected()) return;
   char buf[16];
   snprintf(buf, sizeof(buf), "%ld", (long)value);
+  Serial.printf("MQTT: %s = %s\n", topic, buf);
   mqtt.publish(topic, buf, true);
 }
 
 void publishStatus(const char* status) {
   if (!mqtt.connected()) return;
+  Serial.printf("MQTT: %s = %s\n", MQTT_TOPIC_STATUS, status);
   mqtt.publish(MQTT_TOPIC_STATUS, status, true);
 }
 
@@ -124,20 +131,34 @@ void publishDiscovery(const char* sensorName, const char* stateTopic,
   json += "\"name\":\"Brompton Electric\",\"model\":\"Mk1\",";
   json += "\"manufacturer\":\"Brompton\"},";
   json += "\"unique_id\":\"" + String(sensorName) + "\"}";
-  mqtt.publish(discoveryTopic.c_str(), json.c_str(), true);
+
+  Serial.printf(
+    "Publishing HA discovery: %s, payload=%u bytes, buffer=%u bytes\n",
+    discoveryTopic.c_str(),
+    static_cast<unsigned>(json.length()),
+    static_cast<unsigned>(mqtt.getBufferSize())
+  );
+  Serial.println(json);
+
+  bool ok = mqtt.publish(discoveryTopic.c_str(), json.c_str(), true);
+
+  if (ok) {
+    Serial.println("HA discovery publish OK");
+  } else {
+    Serial.printf("HA discovery publish FAILED (MQTT state=%d)\n", mqtt.state());
+  }
 }
 
 void publishHADiscovery() {
-  publishDiscovery("brompton_battery",          MQTT_TOPIC_BATTERY,           "%",  "battery", nullptr,     true);
-  publishDiscovery("brompton_voltage",          MQTT_TOPIC_VOLTAGE,           "V",  "voltage", nullptr,     true);
-  publishDiscovery("brompton_battery_cycles",   MQTT_TOPIC_BATTERY_CYCLES,    nullptr, nullptr, "mdi:battery-sync",    false);
-  publishDiscovery("brompton_health",           MQTT_TOPIC_SOH,               "%",  nullptr,  "mdi:heart-pulse",     true);
-  publishDiscovery("brompton_motor_distance",  MQTT_TOPIC_MOTOR_DISTANCE,    "km", nullptr,  "mdi:map-marker-distance", true);
-  publishDiscovery("brompton_power_on_time",   MQTT_TOPIC_POWER_ON_TIME,     "s",  nullptr,  "mdi:timer",          true);
-  publishDiscovery("brompton_motor_on_time",   MQTT_TOPIC_MOTOR_ON_TIME,     "s",  nullptr,  "mdi:timer-outline",  true);
-  publishDiscovery("brompton_ride_distance",  MQTT_TOPIC_RIDE_DISTANCE,     "km", nullptr,  "mdi:road-variant",   true);
-  publishDiscovery("brompton_avg_ride_distance", MQTT_TOPIC_AVG_RIDE_DISTANCE, "km", nullptr, "mdi:chart-line",   true);
-  Serial.println("HA Discovery published");
+  publishDiscovery("brompton_battery",           MQTT_TOPIC_BATTERY,           "%",     "battery", nullptr,                   true);
+  publishDiscovery("brompton_voltage",           MQTT_TOPIC_VOLTAGE,           "V",     "voltage", nullptr,                   true);
+  publishDiscovery("brompton_battery_cycles",    MQTT_TOPIC_BATTERY_CYCLES,    nullptr, nullptr,   "mdi:battery-sync",        false);
+  publishDiscovery("brompton_health",            MQTT_TOPIC_SOH,               "%",     nullptr,   "mdi:heart-pulse",         true);
+  publishDiscovery("brompton_motor_distance",    MQTT_TOPIC_MOTOR_DISTANCE,    "km",    nullptr,   "mdi:map-marker-distance", true);
+  publishDiscovery("brompton_power_on_time",     MQTT_TOPIC_POWER_ON_TIME,     "s",     nullptr,   "mdi:timer",               true);
+  publishDiscovery("brompton_motor_on_time",     MQTT_TOPIC_MOTOR_ON_TIME,     "s",     nullptr,   "mdi:timer-outline",       true);
+  publishDiscovery("brompton_ride_distance",     MQTT_TOPIC_RIDE_DISTANCE,     "km",    nullptr,   "mdi:road-variant",        true);
+  publishDiscovery("brompton_avg_ride_distance", MQTT_TOPIC_AVG_RIDE_DISTANCE, "km",    nullptr,   "mdi:chart-line",          true);
 }
 
 // ---------------------------------------------------------------------------
@@ -151,6 +172,9 @@ void setup() {
   Serial.printf("Frame: %s\n", FRAME_NUMBER);
 
   connectWiFi();
+  if (!mqtt.setBufferSize(1024)) {
+    Serial.println("ERROR: Could not allocate MQTT buffer");
+  }
   connectMQTT();
   publishStatus("online");
   publishHADiscovery();
@@ -177,7 +201,7 @@ void loop() {
     Serial.println("\n--- Connecting to bike ---");
     publishStatus("connecting");
 
-    if (gBC->connect(2000, 15000, 2000, 3)) {
+    if (gBC->connect(2000, 15000, 2000, 10)) {
       Serial.println("Bike connected!");
       bikeConnected = true;
       publishStatus("bike_connected");
