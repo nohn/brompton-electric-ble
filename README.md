@@ -1,6 +1,6 @@
 # Brompton Electric BLE Monitor
 
-An ESP32-based BLE monitor for the **Brompton Electric Mk1** e-bike. Reads battery level, voltage, health metrics, and ride statistics via Bluetooth Low Energy, then publishes them to **Home Assistant** via MQTT for dashboard display and charge automation.
+An ESP32-based BLE monitor for the **Brompton Electric Mk1** e-bike. Reads battery level, voltage, health metrics, and ride statistics via Bluetooth Low Energy, then publishes them to **Home Assistant** via MQTT for dashboard display and charge automation. Only works when the battery is connected to the bike.
 
 ## Why this exists
 
@@ -41,6 +41,8 @@ cp src/secrets.h.example src/secrets.h
 ```
 
 Edit `src/secrets.h` with your WiFi credentials, MQTT broker details, and the bike's frame number.
+
+Optionally configure a WireGuard connection, for example in case you would like to use a mobile hotspot.
 
 ### 3. Flash the firmware
 
