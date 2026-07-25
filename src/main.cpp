@@ -16,6 +16,11 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <PubSubClient.h>
+#include <WireGuard-ESP32.h>
+#include <lwip/netif.h>
+#include <lwip/ip4.h>
+#include <lwip/ip4_addr.h>
+#include <time.h>
 #include "BromptonController.h"
 #include "config.h"
 
@@ -26,18 +31,282 @@
 WiFiClient wifiClient;
 PubSubClient mqtt(wifiClient);
 BromptonController* gBC = nullptr;
+WireGuard wireGuard;
 
 unsigned long lastPoll      = 0;
 unsigned long lastKeepalive = 0;
 unsigned long lastDiag      = 0;
 bool bikeConnected = false;
+bool wireGuardStarted = false;
+
+// ---------------------------------------------------------------------------
+// Debug Helpers
+// ---------------------------------------------------------------------------
+String ipToString(const ip4_addr_t* addr) {
+  char buffer[IP4ADDR_STRLEN_MAX];
+  ip4addr_ntoa_r(addr, buffer, sizeof(buffer));
+  return String(buffer);
+}
+
+void printRouteFor(const char* label, const IPAddress& destination) {
+  ip4_addr_t dest;
+  IP4_ADDR(&dest,
+           destination[0],
+           destination[1],
+           destination[2],
+           destination[3]);
+
+  struct netif* route = ip4_route(&dest);
+
+  Serial.printf("Route to %-16s %s: ",
+                label,
+                destination.toString().c_str());
+
+  if (!route) {
+    Serial.println("NONE");
+    return;
+  }
+
+  String source  = ipToString(netif_ip4_addr(route));
+  String gateway = ipToString(netif_ip4_gw(route));
+
+  Serial.printf(
+    "%c%c%u%s, src=%s, gateway=%s\n",
+    route->name[0],
+    route->name[1],
+    route->num,
+    route == netif_default ? " [default]" : "",
+    source.c_str(),
+    gateway.c_str()
+  );
+}
+
+void dumpRoutes() {
+  Serial.println("Network interfaces / routes:");
+
+  for (struct netif* n = netif_list; n != nullptr; n = n->next) {
+    String ip      = ipToString(netif_ip4_addr(n));
+    String netmask = ipToString(netif_ip4_netmask(n));
+    String gateway = ipToString(netif_ip4_gw(n));
+
+    Serial.printf(
+      "  %c%c%u%s\n"
+      "    up       : %d\n"
+      "    link     : %d\n"
+      "    IP       : %s\n"
+      "    netmask  : %s\n"
+      "    gateway  : %s\n",
+      n->name[0],
+      n->name[1],
+      n->num,
+      n == netif_default ? " [default]" : "",
+      netif_is_up(n),
+      netif_is_link_up(n),
+      ip.c_str(),
+      netmask.c_str(),
+      gateway.c_str()
+    );
+  }
+
+  Serial.printf("netif_default: %p\n", netif_default);
+
+  IPAddress brokerIP;
+  if (WiFi.hostByName(MQTT_BROKER, brokerIP)) {
+    printRouteFor("MQTT broker", brokerIP);
+  } else {
+    Serial.printf("Could not resolve MQTT broker: %s\n", MQTT_BROKER);
+  }
+
+  IPAddress endpointIP;
+  if (WiFi.hostByName(WG_ENDPOINT_HOST, endpointIP)) {
+    printRouteFor("WG endpoint", endpointIP);
+  } else {
+    Serial.printf("Could not resolve WG endpoint: %s\n", WG_ENDPOINT_HOST);
+  }
+
+  printRouteFor("public test", IPAddress(1, 1, 1, 1));
+}
+
+
+// ---------------------------------------------------------------------------
+// WireGuard
+// ---------------------------------------------------------------------------
+// WireGuard requires a reasonably correct clock for its handshake.
+bool syncTime() {
+  Serial.println("Synchronizing time...");
+
+  configTime(0, 0,
+             "pool.ntp.org",
+             "time.cloudflare.com",
+             "time.google.com");
+
+  time_t now = time(nullptr);
+  unsigned long started = millis();
+
+  while (now < 1700000000 && millis() - started < 15000) {
+    delay(250);
+    Serial.print(".");
+    now = time(nullptr);
+  }
+
+  Serial.println();
+
+  if (now < 1700000000) {
+    Serial.println("NTP synchronization failed");
+    return false;
+  }
+
+  Serial.printf("Time synchronized: %s", ctime(&now));
+  return true;
+}
+
+bool configureWireGuardInterface() {
+  for (struct netif* n = netif_list; n != nullptr; n = n->next) {
+    if (n->name[0] != 'w' || n->name[1] != 'g') {
+      continue;
+    }
+
+    Serial.printf("Configuring WireGuard interface %c%c%u\n",
+                  n->name[0], n->name[1], n->num);
+
+    ip4_addr_t ip;
+    ip4_addr_t netmask;
+    ip4_addr_t gateway;
+
+    IP4_ADDR(&ip,
+             WG_LOCAL_IP[0],
+             WG_LOCAL_IP[1],
+             WG_LOCAL_IP[2],
+             WG_LOCAL_IP[3]);
+
+    IP4_ADDR(&netmask,
+             WG_NETMASK[0],
+             WG_NETMASK[1],
+             WG_NETMASK[2],
+             WG_NETMASK[3]);
+
+    IP4_ADDR(&gateway, 0, 0, 0, 0);
+
+    netif_set_addr(n, &ip, &netmask, &gateway);
+
+    // Do not call netif_set_link_up().
+    // WireGuard sets link-up after the peer handshake succeeds.
+    netif_set_up(n);
+    netif_set_default(n);
+
+    Serial.printf(
+      "WireGuard interface configured: up=%d link=%d default=%d "
+      "IP=%s netmask=%s\n",
+      netif_is_up(n),
+      netif_is_link_up(n),
+      n == netif_default,
+      WG_LOCAL_IP.toString().c_str(),
+      WG_NETMASK.toString().c_str()
+    );
+
+    return true;
+  }
+
+  Serial.println("ERROR: WireGuard interface not found");
+  return false;
+}
+
+bool waitForWireGuard(unsigned long timeoutMs = 15000) {
+  unsigned long started = millis();
+
+  while (millis() - started < timeoutMs) {
+    for (struct netif* n = netif_list; n != nullptr; n = n->next) {
+      if (n->name[0] == 'w' && n->name[1] == 'g') {
+        if (netif_is_link_up(n)) {
+          Serial.printf("WireGuard peer connected after %lu ms\n",
+                        millis() - started);
+          return true;
+        }
+      }
+    }
+
+    Serial.print(".");
+    delay(500);
+  }
+
+  Serial.println();
+  Serial.println("ERROR: WireGuard handshake timed out");
+  return false;
+}
+
+bool connectWireGuard() {
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("WireGuard not started: WiFi is disconnected");
+    return false;
+  }
+
+  if (wireGuardStarted) {
+    return true;
+  }
+
+  Serial.println("Starting WireGuard...");
+
+  if (!syncTime()) {
+    Serial.println("WireGuard not started: system time unavailable");
+    return false;
+  }
+
+  Serial.println("WireGuard configuration:");
+  Serial.printf("  Local IP       : %s\n", WG_LOCAL_IP.toString().c_str());
+  Serial.printf("  Netmask        : %s\n", WG_NETMASK.toString().c_str());
+  Serial.printf("  Endpoint       : %s:%u\n",
+                WG_ENDPOINT_HOST, WG_ENDPOINT_PORT);
+  Serial.printf("  Private key len: %u\n",
+                static_cast<unsigned>(strlen(WG_PRIVATE_KEY)));
+  Serial.printf("  Peer key len   : %u\n",
+                static_cast<unsigned>(strlen(WG_PEER_PUBLIC_KEY)));
+
+  bool started = wireGuard.begin(
+    WG_LOCAL_IP,
+    WG_PRIVATE_KEY,
+    WG_ENDPOINT_HOST,
+    WG_PEER_PUBLIC_KEY,
+    WG_ENDPOINT_PORT
+  );
+
+  if (!started) {
+    Serial.println("WireGuard initialization failed");
+    return false;
+  }
+
+  delay(100);
+
+  if (!configureWireGuardInterface()) {
+    wireGuard.end();
+    return false;
+  }
+
+  Serial.print("Waiting for WireGuard handshake");
+
+  if (!waitForWireGuard()) {
+    dumpRoutes();
+    wireGuard.end();
+    return false;
+  }
+
+  wireGuardStarted = true;
+
+  Serial.printf("WireGuard initialized, tunnel IP: %s\n",
+                WG_LOCAL_IP.toString().c_str());
+
+  dumpRoutes();
+
+  return true;
+}
 
 // ---------------------------------------------------------------------------
 // WiFi
 // ---------------------------------------------------------------------------
 
 bool connectWiFi() {
-  if (WiFi.status() == WL_CONNECTED) return true;
+  if (WiFi.status() == WL_CONNECTED)
+    return true;
+
   Serial.printf("Connecting to WiFi %s", WIFI_SSID);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   int attempts = 0;
@@ -48,10 +317,34 @@ bool connectWiFi() {
   }
   if (WiFi.status() == WL_CONNECTED) {
     Serial.printf(" WiFi OK: %s\n", WiFi.localIP().toString().c_str());
+
+    Serial.printf("  SSID    : %s\n", WiFi.SSID().c_str());
+    Serial.printf("  RSSI    : %d dBm\n", WiFi.RSSI());
+    Serial.printf("  IP      : %s\n", WiFi.localIP().toString().c_str());
+    Serial.printf("  Gateway : %s\n", WiFi.gatewayIP().toString().c_str());
+    Serial.printf("  DNS     : %s\n", WiFi.dnsIP().toString().c_str());
+
     return true;
   }
   Serial.println(" WiFi FAIL");
   return false;
+}
+
+void handleNetworkState() {
+  if (WiFi.status() == WL_CONNECTED) {
+    return;
+  }
+
+  if (mqtt.connected()) {
+    Serial.println("WiFi lost; disconnecting MQTT");
+    mqtt.disconnect();
+  }
+
+  if (WG_ENABLED && wireGuardStarted) {
+    Serial.println("WiFi lost; stopping WireGuard");
+    wireGuard.end();
+    wireGuardStarted = false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -171,11 +464,26 @@ void setup() {
   Serial.println("\n=== Brompton BLE Battery Monitor v2 ===");
   Serial.printf("Frame: %s\n", FRAME_NUMBER);
 
-  connectWiFi();
   if (!mqtt.setBufferSize(1024)) {
     Serial.println("ERROR: Could not allocate MQTT buffer");
   }
-  connectMQTT();
+
+  while(!connectWiFi()) {
+    delay(1000);
+  }
+
+  if (WG_ENABLED) {
+    while (!connectWireGuard()) {
+      delay(1000);
+    }
+  } else {
+    Serial.println("WireGuard disabled");
+  }
+
+  while (!connectMQTT()) {
+    delay(1000);
+  }
+
   publishStatus("online");
   publishHADiscovery();
 
@@ -192,6 +500,11 @@ void setup() {
 
 void loop() {
   if (!connectWiFi()) return;
+
+  if (WG_ENABLED && !connectWireGuard()) {
+    return;
+  }
+
   if (!connectMQTT()) return;
   mqtt.loop();
 
