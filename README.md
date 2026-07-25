@@ -1,5 +1,7 @@
 # Brompton Electric BLE Monitor
 
+This is a fork of https://github.com/Druidus/brompton-electric-ble that adds WireGuard support, which the original maintainer refuses to merge. I also changed to default to ESP32-dev instead of ESP32-C3.
+
 An ESP32-based BLE monitor for the **Brompton Electric Mk1** e-bike. Reads battery level, voltage, health metrics, and ride statistics via Bluetooth Low Energy, then publishes them to **Home Assistant** via MQTT for dashboard display and charge automation. Only works when the battery is connected to the bike.
 
 ## Why this exists
@@ -19,7 +21,7 @@ This project builds on G21-Goose's work and adds:
 
 | Component | Notes |
 |-----------|-------|
-| ESP32-C3 Super Mini | Any ESP32 with BLE 5 support works; the C3 is cheap and tiny |
+| ESP32-dev | Any ESP32 with BLE 5 support works |
 | USB-C cable | **Use a quality cable** — a loose USB connection causes the ESP32 to disconnect, which looks identical to a bike/BLE problem |
 | Smart plug (optional) | For charge automation, e.g. Nous A1T with Tasmota |
 | Brompton Electric Mk1 | The bike you want to monitor |

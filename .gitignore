@@ -11,6 +11,7 @@ secrets.h
 *.bin
 *.elf
 *.hex
+*.log
 
 # OS
 .DS_Store
@@ -21,3 +22,4 @@ Thumbs.db
 *.swp
 *.swo
 *~
+.idea/
