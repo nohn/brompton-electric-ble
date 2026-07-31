@@ -149,7 +149,7 @@ The BLE passkey is derived from the bike's frame number:
 
 Example: frame `123456` → passkey `042137`
 
-**Important:** The Brompton accepts only **one BLE bond at a time**. You must unpair the official iPhone/Android app before this ESP32 can connect. The bond is stored in the ESP32's NVS flash and survives power cycles.
+The bond is stored in the ESP32's NVS flash and survives power cycles. Multiple bonds are possible — the ESP32 can connect even while the official app is paired. However, simultaneous active connections from two devices may cause interference.
 
 ### Keepalive
 
@@ -167,7 +167,7 @@ All user-configurable settings are in `src/config.h`:
 
 ## Known issues
 
-- **One bond only** — The Brompton accepts a single BLE bond. The official app cannot be used simultaneously.
+- **Multiple bonds** — The Brompton can pair with multiple devices (ESP32 + official app). Simultaneous active connections may interfere with each other.
 - **Battery read occasionally fails** — Voltage reads are more reliable than battery % reads. The firmware handles this gracefully.
 - **Characteristics with no data** — The following characteristics are defined in the protocol but return no usable values on our test bike: `0603` (Ride Distance), `0604` (Avg Ride Distance), `0611` (Lights — read returns nothing useful, but write works as keepalive), `0619` (Motor Distance). These may require the bike to be in a specific mode or may not be populated on all firmware versions.
 - **State of Health (`0617`) appears implausible** — The value returned (96) does not clearly correspond to a percentage or other expected unit. Further investigation is needed to determine the correct interpretation.
