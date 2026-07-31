@@ -106,6 +106,22 @@ void clearRetainedTopic(const char* topic) {
   mqtt.publish(topic, "", true);
 }
 
+// Clear ALL sensor topics — used at startup to purge stale retained values
+// from previous firmware versions that published with retain=true.
+// This is a one-time migration cleanup; future publishes use retain=false.
+void clearAllSensorTopics() {
+  clearRetainedTopic(MQTT_TOPIC_BATTERY);
+  clearRetainedTopic(MQTT_TOPIC_VOLTAGE);
+  clearRetainedTopic(MQTT_TOPIC_BATTERY_CYCLES);
+  clearRetainedTopic(MQTT_TOPIC_SOH);
+  clearRetainedTopic(MQTT_TOPIC_MOTOR_DISTANCE);
+  clearRetainedTopic(MQTT_TOPIC_POWER_ON_TIME);
+  clearRetainedTopic(MQTT_TOPIC_MOTOR_ON_TIME);
+  clearRetainedTopic(MQTT_TOPIC_RIDE_DISTANCE);
+  clearRetainedTopic(MQTT_TOPIC_AVG_RIDE_DISTANCE);
+  Serial.println("Cleared all stale sensor topics");
+}
+
 void publishStatus(const char* status) {
   if (!mqtt.connected()) return;
   Serial.printf("MQTT: %s = %s\n", MQTT_TOPIC_STATUS, status);
@@ -188,6 +204,9 @@ void setup() {
   }
   connectMQTT();
   publishStatus("online");
+  // Purge stale retained values from previous firmware versions
+  // that published with retain=true. One-time migration cleanup.
+  clearAllSensorTopics();
   publishHADiscovery();
 
   // Allocated once at startup, never freed — intentional for the lifetime of the device
