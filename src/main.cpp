@@ -79,12 +79,15 @@ bool connectMQTT() {
   return false;
 }
 
+// Sensor values are published with retain=false so that stale values
+// don't persist in the broker and trigger automations on reconnect.
+// Only the status topic uses retain=true (via LWT and publishStatus).
 void publishFloat(const char* topic, float value, int decimals) {
   if (!mqtt.connected()) return;
   char buf[20];
   dtostrf(value, 1, decimals, buf);
   Serial.printf("MQTT: %s = %s\n", topic, buf);
-  mqtt.publish(topic, buf, true);
+  mqtt.publish(topic, buf, false);
 }
 
 void publishInt(const char* topic, int32_t value) {
@@ -92,7 +95,15 @@ void publishInt(const char* topic, int32_t value) {
   char buf[16];
   snprintf(buf, sizeof(buf), "%ld", (long)value);
   Serial.printf("MQTT: %s = %s\n", topic, buf);
-  mqtt.publish(topic, buf, true);
+  mqtt.publish(topic, buf, false);
+}
+
+// Clear a retained topic by publishing an empty payload with retain=true.
+// This removes the stale value from the broker so HA shows the sensor
+// as unavailable instead of a phantom old reading.
+void clearRetainedTopic(const char* topic) {
+  if (!mqtt.connected()) return;
+  mqtt.publish(topic, "", true);
 }
 
 void publishStatus(const char* status) {
@@ -227,6 +238,9 @@ void loop() {
         Serial.println("Battery read failed - disconnecting");
         bikeConnected = false;
         publishStatus("bike_offline");
+        // Clear stale retained values so HA doesn't act on phantom data
+        clearRetainedTopic(MQTT_TOPIC_BATTERY);
+        clearRetainedTopic(MQTT_TOPIC_VOLTAGE);
         gBC->disconnect();
         return;
       }
@@ -305,6 +319,9 @@ void loop() {
     Serial.println("Bike disconnected unexpectedly");
     bikeConnected = false;
     publishStatus("bike_offline");
+    // Clear stale retained values so HA doesn't act on phantom data
+    clearRetainedTopic(MQTT_TOPIC_BATTERY);
+    clearRetainedTopic(MQTT_TOPIC_VOLTAGE);
     gBC->disconnect();
   }
 }
